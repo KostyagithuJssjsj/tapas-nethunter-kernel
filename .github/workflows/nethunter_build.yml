@@ -112,7 +112,7 @@ on:
         description: "build tools"
         required: true
         type: choice
-        default: "android-tools"
+        default: "clang-r614150"
         options:
           - "clang-r614150"
           - "custom-tools"
@@ -170,7 +170,7 @@ jobs:
     
          mkdir -p prebuilts/clang/host/linux-x86/clang-r614150
          tar -xzf prebuilts/clang/host/linux-x86/clang-r614150.tar.gz -C prebuilts/clang/host/linux-x86/clang-r614150
-         rm -rf prebuilts/clang/host/linux-x86/clang-r614250.tar.gz
+         rm -rf prebuilts/clang/host/linux-x86/clang-r614150.tar.gz
 
          # Remove any other Clang versions that might have been synced
          rm -rf prebuilts/clang/host/linux-x86/clang-3289846 \
@@ -680,21 +680,27 @@ jobs:
           
           echo "🎉 KowSU setup complete!"
 
-      - name: "🔧 Setup SukiSU-Ultra"
+      - name: "🔧 Setup SukiSU-Nova"
         if: matrix.variant == 'ksu' && github.event.inputs.ksuVariant == 'SukiSU'
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           rm -rf ./KernelSU ./drivers/kernelsu
 
-          echo "📦 Installing SukiSU..."
-          curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s susfs_new
-          
+          echo "📦 Installing SukiSU-Nova (builtin-new)..."
+          # Upstream setup.sh clones into SukiSU-Nova/ instead of KernelSU/, so clone directly
+          git clone --depth=1 --branch builtin-new https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
+          ln -sf ../KernelSU/kernel drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
           CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_NAME }}"
-          cat >> "$CONFIG_FILE" << 'EOF'
-          CONFIG_KSU=y
-          EOF
-          
-          echo "🎉 SukiSU setup complete!"
+          printf '%s\n' \
+            'CONFIG_KSU=y' \
+            'CONFIG_KPM=y' \
+            'CONFIG_KALLSYMS_ALL=y' \
+            >> "$CONFIG_FILE"
+
+          echo "🎉 SukiSU-Nova setup complete!"
 
       - name: "🔧 Setup BakaSU"
         if: matrix.variant == 'ksu' && github.event.inputs.ksuVariant == 'BakaSU'
@@ -783,7 +789,13 @@ jobs:
           echo "📥 Downloading SUSFS kernel patch..."
           # Clone SUSFS4KSU for kernel patches only (not KSU integration)
           echo "📦 Cloning SUSFS4KSU for kernel patches..."
-          git clone --depth=1 https://gitlab.com/simonpunk/susfs4ksu.git -b gki-android13-5.15
+          if [ "${{ github.event.inputs.ksuVariant }}" = "SukiSU" ]; then
+            SUSFS_BRANCH="gki-android13-5.15-dev"
+          else
+            SUSFS_BRANCH="gki-android13-5.15"
+          fi
+          echo "Using SUSFS branch: $SUSFS_BRANCH"
+          git clone --depth=1 https://gitlab.com/simonpunk/susfs4ksu.git -b "$SUSFS_BRANCH"
 
           # echo "☣️ Applying namespace.c Fake Patch (if applicable)"
           # if grep -q '^#include <trace/hooks/blk.h>$' fs/namespace.c; then
@@ -845,7 +857,13 @@ jobs:
           rm -f "$SUSFS_KERNEL_PATCH"
 
           HIDE=$(find -L drivers/kernelsu -name selinux_hide.c 2>/dev/null | head -1)
-          if [ -n "$HIDE" ] && ! grep -q fake_state "$HIDE"; then
+          if [ "${{ github.event.inputs.ksuVariant }}" = "SukiSU" ] && [ -n "$HIDE" ]; then
+            if grep -q '^static bool ksu_selinux_hide_enabled ' "$HIDE"; then
+              sed -i 's/^static bool ksu_selinux_hide_enabled /bool ksu_selinux_hide_enabled /' "$HIDE"
+              echo "✅ Exported ksu_selinux_hide_enabled for SukiSU-Nova + SUSFS"
+            fi
+          fi
+          if [ -n "$HIDE" ] && ! grep -q fake_state "$HIDE" && grep -qE "security_(context_to_sid|sid_to_context|compute_av_user)_with_policy" "$HIDE"; then
             echo "🔁 New selinux_hide model: exporting helpers + fake_state -> backup_sepolicy"
 
             # declares the helpers static; export them so the kernel side can link
@@ -934,18 +952,24 @@ jobs:
           echo "✅ SUSFS build wiring verified"
 
           CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_NAME }}"
-          cat >> "$CONFIG_FILE" << 'EOF'
-          CONFIG_KSU_SUSFS=y
-          CONFIG_KSU_SUSFS_SUS_PATH=y
-          CONFIG_KSU_SUSFS_SUS_MOUNT=y
-          CONFIG_KSU_SUSFS_SUS_KSTAT=y
-          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
-          CONFIG_KSU_SUSFS_ENABLE_LOG=y
-          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
-          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
-          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
-          CONFIG_KSU_SUSFS_SUS_MAP=y
-          EOF
+          printf '%s\n' \
+            'CONFIG_KSU_SUSFS=y' \
+            'CONFIG_KSU_SUSFS_SUS_PATH=y' \
+            'CONFIG_KSU_SUSFS_SUS_MOUNT=y' \
+            'CONFIG_KSU_SUSFS_SUS_KSTAT=y' \
+            'CONFIG_KSU_SUSFS_SPOOF_UNAME=y' \
+            'CONFIG_KSU_SUSFS_ENABLE_LOG=y' \
+            'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y' \
+            'CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y' \
+            'CONFIG_KSU_SUSFS_OPEN_REDIRECT=y' \
+            'CONFIG_KSU_SUSFS_SUS_MAP=y' \
+            >> "$CONFIG_FILE"
+          if [ "${{ github.event.inputs.ksuVariant }}" = "SukiSU" ]; then
+            printf '%s\n' \
+              'CONFIG_KSU_SUSFS_INLINE_HOOK=y' \
+              'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y' \
+              >> "$CONFIG_FILE"
+          fi
 
           # echo "↩️ Reverting namespace.c Fake Patch (if applicable)"
           # if [ "$NS_FAKE_PATCHED" = "1" ] && ! grep -q 'trace/hooks/blk.h' fs/namespace.c; then
@@ -1074,9 +1098,9 @@ jobs:
           CONFIG_UDF_FS=y
           CONFIG_OVERLAY_FS=y
           NHEOF
-          if [ -f drivers/kernelsu/feature/selinux_hide.c ]; then
+          if [ "${{ github.event.inputs.ksuVariant }}" = "KowSU" ] && [ -f drivers/kernelsu/feature/selinux_hide.c ]; then
             sed -i 's/^void security_compute_av_user_with_policy(/static void security_compute_av_user_with_policy(/' drivers/kernelsu/feature/selinux_hide.c
-            echo "✅ Fixed static declaration in selinux_hide.c"
+            echo "✅ Fixed static declaration in selinux_hide.c (KowSU)"
           fi
           echo "✅ Kali NetHunter options appended!"
 
@@ -1116,7 +1140,7 @@ jobs:
       - name: "📦 Prepare artifact"
         working-directory: ${{ env.WORK_DIR }}
         run: |
-         mkdir -p out/dist
+         mkdir -p out/dist out/meta
 
          if [ "${{ github.event.inputs.buildToolchains }}" = "clang-r614150" ]; then
           src="out/dist/Image"
@@ -1125,13 +1149,27 @@ jobs:
          fi
 
          cp "${src}" "out/dist/Image.${{ matrix.variant }}"
+
+         SYM=$(find out "${{ env.kernelDir }}/${{ env.kernelName }}" -maxdepth 5 -name "Module.symvers" 2>/dev/null | head -n 1 || true)
+         CFG=$(find out "${{ env.kernelDir }}/${{ env.kernelName }}" -maxdepth 5 -name ".config" 2>/dev/null | head -n 1 || true)
+         [ -n "$SYM" ] && cp "$SYM" "out/meta/Module.symvers" && echo "Saved Module.symvers from $SYM"
+         [ -n "$CFG" ] && cp "$CFG" "out/meta/kernel.config" && echo "Saved .config from $CFG"
+         ls -la out/meta/ || true
     
       - name: "📤 Upload kernel"
         uses: actions/upload-artifact@v4
         with:
           name: kernel-${{ matrix.variant }}
           path: ${{ env.WORK_DIR }}/out/dist/Image.${{ matrix.variant }}
-          retention-days: 3
+          retention-days: 7
+
+      - name: "📤 Upload kernel symvers & config"
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-meta-${{ matrix.variant }}
+          path: ${{ env.WORK_DIR }}/out/meta/
+          if-no-files-found: warn
+          retention-days: 7
 
   Package-Kernels:
     name: "📦 Package kernels"
@@ -1164,7 +1202,7 @@ jobs:
         with:
           name: ${{ env.ZIP_NAME }}
           path: ${{ env.ZIP_PATH }}
-          retention-days: 1
+          retention-days: 7
 
       - name: "📱 Send to Telegram"
         if: false
