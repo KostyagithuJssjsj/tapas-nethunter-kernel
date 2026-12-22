@@ -857,12 +857,6 @@ jobs:
           rm -f "$SUSFS_KERNEL_PATCH"
 
           HIDE=$(find -L drivers/kernelsu -name selinux_hide.c 2>/dev/null | head -1)
-          if [ "${{ github.event.inputs.ksuVariant }}" = "SukiSU" ] && [ -n "$HIDE" ]; then
-            if grep -q '^static bool ksu_selinux_hide_enabled ' "$HIDE"; then
-              sed -i 's/^static bool ksu_selinux_hide_enabled /bool ksu_selinux_hide_enabled /' "$HIDE"
-              echo "✅ Exported ksu_selinux_hide_enabled for SukiSU-Nova + SUSFS"
-            fi
-          fi
           if [ -n "$HIDE" ] && ! grep -q fake_state "$HIDE" && grep -qE "security_(context_to_sid|sid_to_context|compute_av_user)_with_policy" "$HIDE"; then
             echo "🔁 New selinux_hide model: exporting helpers + fake_state -> backup_sepolicy"
 
